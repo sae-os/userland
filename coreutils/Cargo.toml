@@ -1,0 +1,40 @@
+[package]
+name = "coreutils"
+version = "0.1.0"
+edition.workspace = true
+
+# One binary per tool (src/bin/*.rs), all installed in /bin.
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+doctest = false
+
+[dependencies]
+libsaeos = { path = "../../runtime/libsaeos" }
+
+libsaeos-openssl = { path = "../libopenssl", optional = true }
+
+[features]
+openssl-https = ["dep:libsaeos-openssl"]
+native-dev = ["dep:miniz_oxide", "dep:saeos-crypto"]
+
+[dependencies.miniz_oxide]
+version = "0.8.9"
+optional = true
+
+[dependencies.saeos-crypto]
+path = "../../crypto"
+optional = true
+
+[[bin]]
+name = "cc"
+required-features = ["native-dev"]
+
+[[bin]]
+name = "tar"
+required-features = ["native-dev"]
+
+[[bin]]
+name = "sha256sum"
+required-features = ["native-dev"]
