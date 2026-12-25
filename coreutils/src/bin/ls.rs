@@ -31,44 +31,11 @@ fn mode_string(metadata: Metadata) -> [u8; 10] {
 }
 
 fn format_mtime(nanoseconds: u64) -> String {
-    const SECONDS_PER_DAY: u64 = 86_400;
     let seconds = nanoseconds / NANOS_PER_SECOND;
-    let hour = seconds % SECONDS_PER_DAY / 3600;
+    let hour = seconds / 3600 % 24;
     let minute = seconds / 60 % 60;
-    let mut day = seconds / SECONDS_PER_DAY;
-    let mut year = 1970u32;
-    let mut leap;
-    loop {
-        leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-        let days_in_year = 365 + u64::from(leap);
-        if day < days_in_year {
-            break;
-        }
-        day -= days_in_year;
-        year += 1;
-    }
-
-    let months = [
-        ("Jan", 31),
-        ("Feb", 28 + u64::from(leap)),
-        ("Mar", 31),
-        ("Apr", 30),
-        ("May", 31),
-        ("Jun", 30),
-        ("Jul", 31),
-        ("Aug", 31),
-        ("Sep", 30),
-        ("Oct", 31),
-        ("Nov", 30),
-        ("Dec", 31),
-    ];
-    for (month, days_in_month) in months {
-        if day < days_in_month {
-            return format!("{:02} {month} {hour:02}:{minute:02}", day + 1);
-        }
-        day -= days_in_month;
-    }
-    unreachable!("day of year must fall within a month")
+    let (month, day) = coreutils::month_and_day(seconds / 86_400);
+    format!("{day:02} {month} {hour:02}:{minute:02}")
 }
 
 fn print_long(name: &str, metadata: Metadata, accounts: Option<&Accounts>) {
