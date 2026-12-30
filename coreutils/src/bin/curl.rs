@@ -7,6 +7,7 @@ use core::net::SocketAddrV4;
 use coreutils::http::Headers;
 use libsaeos::net::{TcpStream, resolve_ipv4};
 use libsaeos::prelude::*;
+use libsaeos::signal::{self, Disposition, SignalSet};
 use libsaeos::{Args, entry, io, time};
 
 entry!(main);
@@ -122,6 +123,8 @@ fn fetch(url: Url<'_>, ca: &str) -> core::result::Result<(), String> {
 }
 
 fn main(_args: Args) -> i32 {
+    // Report a server that hangs up instead of ending without a message.
+    let _ = signal::set_action(signal::SIGPIPE, Disposition::Ignore, SignalSet::EMPTY);
     let args = coreutils::arguments();
     let (url, ca) = match args.as_slice() {
         [url] => (*url, "/etc/ssl/certs/ca-certificates.crt"),

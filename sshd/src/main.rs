@@ -25,6 +25,7 @@ mod transport;
 mod wire;
 mod worker;
 
+use libsaeos::signal::{self, Disposition, SignalSet};
 use libsaeos::{Args, Errno, Result, entry};
 
 entry!(main);
@@ -38,6 +39,8 @@ fn argument(args: &Args, index: usize) -> Result<u32> {
 }
 
 fn main(args: Args) -> i32 {
+    // A client that disconnects shows up as an error where it is written to.
+    let _ = signal::set_action(signal::SIGPIPE, Disposition::Ignore, SignalSet::EMPTY);
     let result = if args.count() == 1 {
         broker::serve()
     } else if args.count() == 9 && args.get(1) == Some(b"--worker") {

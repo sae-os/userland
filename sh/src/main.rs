@@ -118,6 +118,7 @@ fn signal_name(signal: i32) -> &'static str {
         8 => "SIGFPE",
         9 => "SIGKILL",
         11 => "SIGSEGV",
+        13 => "SIGPIPE",
         15 => "SIGTERM",
         19 => "SIGSTOP",
         20 => "SIGTSTP",
@@ -549,7 +550,10 @@ impl Shell {
                 match (status.code(), status.signal()) {
                     (Some(code), _) => code,
                     (None, Some(signal)) => {
-                        eprintln!("sh: {name}: killed by {}", signal_name(signal));
+                        // Normal for a writer whose reader finished first.
+                        if signal != signal::SIGPIPE {
+                            eprintln!("sh: {name}: killed by {}", signal_name(signal));
+                        }
                         128 + signal
                     }
                     (None, None) => 1,
