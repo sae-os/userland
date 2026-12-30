@@ -104,6 +104,7 @@ fn build_environment(target: &Account, login: bool, preserve_env: bool) -> Vec<S
             format!("SHELL={}", target.shell),
             format!("PATH={default_path}"),
             format!("TERM={term}"),
+            "LANG=C.UTF-8".to_string(),
         ];
     }
 
