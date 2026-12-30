@@ -114,6 +114,7 @@ fn signal_name(signal: i32) -> &'static str {
         3 => "SIGQUIT",
         4 => "SIGILL",
         5 => "SIGTRAP",
+        6 => "SIGABRT",
         7 => "SIGBUS",
         8 => "SIGFPE",
         9 => "SIGKILL",
