@@ -25,13 +25,13 @@ impl<'a> Settings<'a> {
     pub fn parse(bytes: &'a [u8]) -> Option<Self> {
         let mut reader = Reader::new(bytes);
         let term = core::str::from_utf8(reader.string(64)?).ok()?;
-        if term.is_empty()
-            || !term.bytes().all(|value| {
-                value.is_ascii_alphanumeric() || matches!(value, b'_' | b'-' | b'.' | b'+')
-            })
-        {
+        if !term.bytes().all(|value| {
+            value.is_ascii_alphanumeric() || matches!(value, b'_' | b'-' | b'.' | b'+')
+        }) {
             return None;
         }
+        // A client without `TERM` sends an empty name.
+        let term = if term.is_empty() { "dumb" } else { term };
         let mut size = size(&mut reader)?;
         if size.columns == 0 {
             size.columns = 80;
@@ -51,14 +51,21 @@ impl<'a> Settings<'a> {
         let mut input = mode.input_flags();
         let mut output = mode.output_flags();
         walk_modes(self.modes, |opcode, value| match opcode {
-            1 => mode = mode.with_control(tty::VINTR, value as u8),
-            3 => mode = mode.with_control(tty::VERASE, value as u8),
-            4 => mode = mode.with_control(tty::VKILL, value as u8),
-            5 => mode = mode.with_control(tty::VEOF, value as u8),
-            13 => mode = mode.with_control(tty::VWERASE, value as u8),
+            1 => mode = mode.with_control(tty::VINTR, control(value)),
+            2 => mode = mode.with_control(tty::VQUIT, control(value)),
+            3 => mode = mode.with_control(tty::VERASE, control(value)),
+            4 => mode = mode.with_control(tty::VKILL, control(value)),
+            5 => mode = mode.with_control(tty::VEOF, control(value)),
+            8 => mode = mode.with_control(tty::VSTART, control(value)),
+            9 => mode = mode.with_control(tty::VSTOP, control(value)),
+            10 => mode = mode.with_control(tty::VSUSP, control(value)),
+            13 => mode = mode.with_control(tty::VWERASE, control(value)),
             34 => set(&mut input, tty::INLCR, value),
             35 => set(&mut input, tty::IGNCR, value),
             36 => set(&mut input, tty::ICRNL, value),
+            38 => set(&mut input, tty::IXON, value),
+            39 => set(&mut input, tty::IXANY, value),
+            42 => set(&mut input, tty::IUTF8, value),
             50 => set(&mut local, tty::ISIG, value),
             51 => set(&mut local, tty::ICANON, value),
             53 => set(&mut local, tty::ECHO, value),
@@ -75,6 +82,11 @@ impl<'a> Settings<'a> {
             .set_flushing(fd)?;
         tty::set_window_size(fd, self.size)
     }
+}
+
+/// A special character; the protocol sends 255 for one that is disabled.
+fn control(value: u32) -> u8 {
+    if value == 255 { 0 } else { value as u8 }
 }
 
 fn set(flags: &mut u32, bit: u32, set: u32) {
@@ -96,7 +108,7 @@ fn walk_modes(bytes: &[u8], mut visit: impl FnMut(u8, u32)) -> Option<()> {
             160..=255 => return Some(()),
             opcode => {
                 let value = reader.number()?;
-                if matches!(opcode, 1 | 3 | 4 | 5 | 13) && value > 255 {
+                if matches!(opcode, 1..=5 | 8..=10 | 13) && value > 255 {
                     return None;
                 }
                 visit(opcode, value);
