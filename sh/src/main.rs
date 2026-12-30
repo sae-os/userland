@@ -100,10 +100,11 @@ fn main(_args: Args) -> i32 {
     shell.exit.unwrap_or(shell.status)
 }
 
-/// Whether fd 0 is a terminal.
-fn stdin_is_terminal() -> bool {
+/// The width of the terminal on fd 0 (0 if unknown), or `None` if it is no
+/// terminal.
+fn terminal_columns() -> Option<usize> {
     let mut size = [0u16; 4];
-    raw::ioctl(0, raw::TIOCGWINSZ, size.as_mut_ptr() as u64) == 0
+    (raw::ioctl(0, raw::TIOCGWINSZ, size.as_mut_ptr() as u64) == 0).then_some(size[1].into())
 }
 
 fn signal_name(signal: i32) -> &'static str {
@@ -140,17 +141,15 @@ impl Shell {
         &mut self,
         prompt: &str,
     ) -> core::result::Result<Option<String>, Errno> {
-        let saved = match tty::Termios::get(0) {
-            Ok(t) => t,
-            Err(_) => {
-                // Fallback to canonical read if TCGETS is unavailable.
-                let mut line = String::new();
-                return match io::stdin_read_line(&mut line) {
-                    Ok(0) => Ok(None),
-                    Ok(_) => Ok(Some(line)),
-                    Err(e) => Err(e),
-                };
-            }
+        // Without terminal settings, let the terminal edit the line.
+        let read_cooked = || {
+            print!("{prompt}");
+            io::flush();
+            let mut line = String::new();
+            io::stdin_read_line(&mut line).map(|count| (count != 0).then_some(line))
+        };
+        let Ok(saved) = tty::Termios::get(0) else {
+            return read_cooked();
         };
         let edit_mode = saved
             .with_input_flags(saved.input_flags() & !(tty::ICRNL | tty::IXON))
@@ -159,16 +158,14 @@ impl Shell {
             )
             .with_read_timing(1, 0);
         if edit_mode.set(0).is_err() {
-            let mut line = String::new();
-            return match io::stdin_read_line(&mut line) {
-                Ok(0) => Ok(None),
-                Ok(_) => Ok(Some(line)),
-                Err(e) => Err(e),
-            };
+            return read_cooked();
         }
 
-        let mut editor = LineEditor::new(prompt.to_string());
+        let mut editor =
+            LineEditor::new(prompt.to_string(), terminal_columns().unwrap_or_default());
         let mut out = Vec::new();
+        editor.start(&mut out);
+        let _ = io::write_all(1, &out);
         let mut buf = [0u8; 32];
         let result = loop {
             let n = raw::read(0, &mut buf);
@@ -215,7 +212,7 @@ impl Shell {
     }
 
     fn interactive(&mut self) {
-        let prompt = stdin_is_terminal();
+        let prompt = terminal_columns().is_some();
         if let Ok(group) = tty::foreground_group(0)
             && process::getpgid(0) == Ok(group)
         {
@@ -232,7 +229,6 @@ impl Shell {
             if prompt {
                 let cwd = process::current_dir().unwrap_or_else(|_| "?".to_string());
                 let prompt_str = format!("saeos:{cwd}$ ");
-                print!("{prompt_str}");
                 io::flush();
                 match self.read_interactive_line(&prompt_str) {
                     Ok(None) => {
@@ -469,13 +465,14 @@ impl Shell {
         match process::fork() {
             Ok(Fork::Child) => {
                 if self.foreground.is_some() {
-                    ignore_job_signals(false);
+                    // SIGTTOU must stay ignored until the child has the terminal.
                     if let Err(error) = process::setpgid(0, 0)
                         .and_then(|()| tty::set_foreground_group(0, process::id() as i32))
                     {
                         eprintln!("sh: {name}: preparing the foreground ({error})");
                         process::exit(1);
                     }
+                    ignore_job_signals(false);
                 }
                 if redirect_child(command).is_err() {
                     process::exit(1);

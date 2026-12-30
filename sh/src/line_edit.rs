@@ -76,6 +76,8 @@ impl History {
 
 pub struct LineEditor {
     prompt: String,
+    /// Terminal width. Longer lines continue on the next row.
+    columns: usize,
     buf: String,
     /// Byte offset in `buf` (always on a UTF-8 char boundary).
     cursor: usize,
@@ -91,9 +93,11 @@ pub struct LineEditor {
 }
 
 impl LineEditor {
-    pub fn new(prompt: String) -> Self {
+    /// Edit after `prompt` on a terminal `columns` wide (0 if unknown).
+    pub fn new(prompt: String, columns: usize) -> Self {
         Self {
             prompt,
+            columns: if columns == 0 { usize::MAX } else { columns },
             buf: String::new(),
             cursor: 0,
             history_pos: None,
@@ -111,8 +115,69 @@ impl LineEditor {
         &self.buf
     }
 
+    #[allow(dead_code)]
     pub fn cursor_chars(&self) -> usize {
         self.buf[..self.cursor].chars().count()
+    }
+
+    /// Show the prompt and an empty line.
+    pub fn start(&self, out: &mut Vec<u8>) {
+        self.redraw_full(out);
+    }
+
+    /// Screen cells from the start of the prompt to byte `index` of the line.
+    fn cells(&self, index: usize) -> usize {
+        self.prompt.chars().count() + self.buf[..index].chars().count()
+    }
+
+    /// Move the terminal cursor between two cell positions of this line.
+    fn move_cursor(&self, from: usize, to: usize, out: &mut Vec<u8>) {
+        let (from_row, from_column) = (from / self.columns, from % self.columns);
+        let (to_row, to_column) = (to / self.columns, to % self.columns);
+        let mut step = |count: usize, direction: char| match count {
+            0 => {}
+            1 => out.extend_from_slice(format!("\x1b[{direction}").as_bytes()),
+            _ => out.extend_from_slice(format!("\x1b[{count}{direction}").as_bytes()),
+        };
+        step(from_row.saturating_sub(to_row), 'A');
+        step(to_row.saturating_sub(from_row), 'B');
+        step(from_column.saturating_sub(to_column), 'D');
+        step(to_column.saturating_sub(from_column), 'C');
+    }
+
+    /// A terminal waits at the right margin after filling a row. Go on to the
+    /// next row, so the cursor is where `move_cursor` expects it.
+    fn finish_row(&self, out: &mut Vec<u8>) {
+        let end = self.cells(self.buf.len());
+        if end != 0 && end.is_multiple_of(self.columns) {
+            out.extend_from_slice(b" \r");
+        }
+    }
+
+    /// Redraw the line from the cursor on, with `old_end` the cell where it
+    /// ended before, and leave the cursor in place.
+    fn redraw_tail(&self, old_end: usize, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.buf.as_bytes()[self.cursor..]);
+        self.finish_row(out);
+        let end = self.cells(self.buf.len());
+        if old_end / self.columns > end / self.columns {
+            out.extend_from_slice(b"\x1b[J");
+        } else if old_end > end {
+            out.extend_from_slice(b"\x1b[K");
+        }
+        self.move_cursor(end, self.cells(self.cursor), out);
+    }
+
+    /// Leave the line: start a new row below all of it.
+    fn finish_line(&self, note: &[u8], out: &mut Vec<u8>) {
+        let end = self.cells(self.buf.len());
+        if self.cells(self.cursor) / self.columns != end / self.columns {
+            self.move_cursor(self.cells(self.cursor), end, out);
+        }
+        out.extend_from_slice(note);
+        if !note.is_empty() || end == 0 || !end.is_multiple_of(self.columns) {
+            out.push(b'\n');
+        }
     }
 
     /// Feed one raw input byte; appends any terminal redraw bytes to `out`.
@@ -149,12 +214,12 @@ impl LineEditor {
 
         match byte {
             b'\r' | b'\n' => {
-                out.push(b'\n');
+                self.finish_line(b"", out);
                 EditEvent::Submit(core::mem::take(&mut self.buf))
             }
             0x03 => {
                 // Ctrl-C
-                out.extend_from_slice(b"^C\n");
+                self.finish_line(b"^C", out);
                 self.buf.clear();
                 self.cursor = 0;
                 EditEvent::Interrupted
@@ -196,8 +261,9 @@ impl LineEditor {
             0x0b => {
                 // Ctrl-K: kill to end of line
                 if self.cursor < self.buf.len() {
+                    let old_end = self.cells(self.buf.len());
                     self.buf.truncate(self.cursor);
-                    out.extend_from_slice(b"\x1b[K");
+                    self.redraw_tail(old_end, out);
                 }
                 EditEvent::Continue
             }
@@ -220,9 +286,7 @@ impl LineEditor {
             0x15 => {
                 // Ctrl-U: kill to start of line
                 if self.cursor > 0 {
-                    self.buf.drain(..self.cursor);
-                    self.cursor = 0;
-                    self.redraw_line(out);
+                    self.kill_back_to(0, out);
                 }
                 EditEvent::Continue
             }
@@ -335,16 +399,12 @@ impl LineEditor {
             self.buf.push(ch);
             self.cursor = self.buf.len();
             out.extend_from_slice(s.as_bytes());
+            self.finish_row(out);
         } else {
             self.buf.insert(self.cursor, ch);
             self.cursor += s.len();
-            let tail = &self.buf[self.cursor..];
-            let tail_chars = tail.chars().count();
             out.extend_from_slice(s.as_bytes());
-            out.extend_from_slice(tail.as_bytes());
-            if tail_chars > 0 {
-                out.extend_from_slice(format!("\x1b[{tail_chars}D").as_bytes());
-            }
+            self.redraw_tail(0, out);
         }
     }
 
@@ -375,21 +435,23 @@ impl LineEditor {
             return;
         }
         let prev = self.prev_char_boundary(self.cursor);
-        let at_end = self.cursor == self.buf.len();
-        self.buf.drain(prev..self.cursor);
-        self.cursor = prev;
-        if at_end {
+        let old = self.cells(self.cursor);
+        if self.cursor == self.buf.len() && !old.is_multiple_of(self.columns) {
+            self.buf.truncate(prev);
+            self.cursor = prev;
             out.extend_from_slice(b"\x08 \x08");
         } else {
-            let tail = &self.buf[self.cursor..];
-            let tail_chars = tail.chars().count();
-            out.push(0x08);
-            out.extend_from_slice(tail.as_bytes());
-            out.extend_from_slice(b"\x1b[K");
-            if tail_chars > 0 {
-                out.extend_from_slice(format!("\x1b[{tail_chars}D").as_bytes());
-            }
+            self.kill_back_to(prev, out);
         }
+    }
+
+    /// Remove the text between byte `start` and the cursor.
+    fn kill_back_to(&mut self, start: usize, out: &mut Vec<u8>) {
+        let old_end = self.cells(self.buf.len());
+        self.move_cursor(self.cells(self.cursor), self.cells(start), out);
+        self.buf.drain(start..self.cursor);
+        self.cursor = start;
+        self.redraw_tail(old_end, out);
     }
 
     fn delete_under_cursor(&mut self, out: &mut Vec<u8>) {
@@ -397,48 +459,33 @@ impl LineEditor {
             return;
         }
         let next = self.next_char_boundary(self.cursor);
+        let old_end = self.cells(self.buf.len());
         self.buf.drain(self.cursor..next);
-        let tail = &self.buf[self.cursor..];
-        let tail_chars = tail.chars().count();
-        out.extend_from_slice(tail.as_bytes());
-        out.extend_from_slice(b"\x1b[K");
-        if tail_chars > 0 {
-            out.extend_from_slice(format!("\x1b[{tail_chars}D").as_bytes());
-        }
+        self.redraw_tail(old_end, out);
+    }
+
+    fn move_to(&mut self, index: usize, out: &mut Vec<u8>) {
+        self.move_cursor(self.cells(self.cursor), self.cells(index), out);
+        self.cursor = index;
     }
 
     fn move_left(&mut self, out: &mut Vec<u8>) {
-        if self.cursor > 0 {
-            self.cursor = self.prev_char_boundary(self.cursor);
-            out.extend_from_slice(b"\x1b[D");
-        }
+        self.move_to(self.prev_char_boundary(self.cursor), out);
     }
 
     fn move_right(&mut self, out: &mut Vec<u8>) {
-        if self.cursor < self.buf.len() {
-            self.cursor = self.next_char_boundary(self.cursor);
-            out.extend_from_slice(b"\x1b[C");
-        }
+        self.move_to(self.next_char_boundary(self.cursor), out);
     }
 
     fn move_home(&mut self, out: &mut Vec<u8>) {
-        let chars = self.cursor_chars();
-        if chars > 0 {
-            self.cursor = 0;
-            out.extend_from_slice(format!("\x1b[{chars}D").as_bytes());
-        }
+        self.move_to(0, out);
     }
 
     fn move_end(&mut self, out: &mut Vec<u8>) {
-        let rem = self.buf[self.cursor..].chars().count();
-        if rem > 0 {
-            self.cursor = self.buf.len();
-            out.extend_from_slice(format!("\x1b[{rem}C").as_bytes());
-        }
+        self.move_to(self.buf.len(), out);
     }
 
     fn move_word_left(&mut self, out: &mut Vec<u8>) {
-        let old_chars = self.cursor_chars();
         let mut pos = self.cursor;
         while pos > 0 {
             let prev = self.prev_char_boundary(pos);
@@ -454,15 +501,10 @@ impl LineEditor {
             }
             pos = prev;
         }
-        self.cursor = pos;
-        let delta = old_chars.saturating_sub(self.cursor_chars());
-        if delta > 0 {
-            out.extend_from_slice(format!("\x1b[{delta}D").as_bytes());
-        }
+        self.move_to(pos, out);
     }
 
     fn move_word_right(&mut self, out: &mut Vec<u8>) {
-        let old_chars = self.cursor_chars();
         let mut pos = self.cursor;
         while pos < self.buf.len() {
             let next = self.next_char_boundary(pos);
@@ -478,11 +520,7 @@ impl LineEditor {
             }
             pos = next;
         }
-        self.cursor = pos;
-        let delta = self.cursor_chars().saturating_sub(old_chars);
-        if delta > 0 {
-            out.extend_from_slice(format!("\x1b[{delta}C").as_bytes());
-        }
+        self.move_to(pos, out);
     }
 
     fn kill_prev_word(&mut self, out: &mut Vec<u8>) {
@@ -504,9 +542,7 @@ impl LineEditor {
             }
             start = prev;
         }
-        self.buf.drain(start..self.cursor);
-        self.cursor = start;
-        self.redraw_line(out);
+        self.kill_back_to(start, out);
     }
 
     fn history_prev(&mut self, history: &History, out: &mut Vec<u8>) {
@@ -523,9 +559,7 @@ impl LineEditor {
         };
         self.history_pos = Some(next_idx);
         if let Some(entry) = history.get(next_idx) {
-            self.buf = String::from(entry);
-            self.cursor = self.buf.len();
-            self.redraw_line(out);
+            self.replace_line(String::from(entry), out);
         }
     }
 
@@ -533,32 +567,29 @@ impl LineEditor {
         let Some(idx) = self.history_pos else {
             return;
         };
-        if idx + 1 >= history.len() {
+        let line = if idx + 1 >= history.len() {
             self.history_pos = None;
-            self.buf = core::mem::take(&mut self.draft);
+            core::mem::take(&mut self.draft)
         } else {
-            let next_idx = idx + 1;
-            self.history_pos = Some(next_idx);
-            if let Some(entry) = history.get(next_idx) {
-                self.buf = String::from(entry);
-            }
-        }
-        self.cursor = self.buf.len();
-        self.redraw_line(out);
+            self.history_pos = Some(idx + 1);
+            history.get(idx + 1).map(String::from).unwrap_or_default()
+        };
+        self.replace_line(line, out);
     }
 
-    fn redraw_line(&self, out: &mut Vec<u8>) {
-        out.push(b'\r');
-        self.redraw_full(out);
+    fn replace_line(&mut self, line: String, out: &mut Vec<u8>) {
+        let old_end = self.cells(self.buf.len());
+        self.move_cursor(self.cells(self.cursor), self.cells(0), out);
+        self.buf = line;
+        self.cursor = 0;
+        self.redraw_tail(old_end, out);
+        self.move_end(out);
     }
 
     fn redraw_full(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(self.prompt.as_bytes());
         out.extend_from_slice(self.buf.as_bytes());
-        out.extend_from_slice(b"\x1b[K");
-        let tail_chars = self.buf[self.cursor..].chars().count();
-        if tail_chars > 0 {
-            out.extend_from_slice(format!("\x1b[{tail_chars}D").as_bytes());
-        }
+        self.finish_row(out);
+        self.move_cursor(self.cells(self.buf.len()), self.cells(self.cursor), out);
     }
 }
