@@ -221,3 +221,29 @@ fn wrapped_lines_match_the_screen() {
         assert_eq!((screen.row, screen.column), (cells.div_ceil(columns), 0));
     }
 }
+
+#[test]
+fn a_resize_changes_where_the_line_wraps() {
+    let history = History::new();
+    // The line fills the old width, then the new one.
+    for (old, new) in [(8, 12), (12, 8)] {
+        let mut editor = LineEditor::new(String::from("$ "), old);
+        let mut screen = Screen {
+            columns: new,
+            cells: Vec::new(),
+            row: 0,
+            column: 0,
+            wrap: false,
+        };
+        let mut out = Vec::new();
+        editor.start(&mut out);
+        editor.resize(new);
+        for byte in b"echo a" {
+            editor.feed(*byte, &history, &mut out);
+        }
+        editor.feed(b'\r', &history, &mut out);
+        screen.write(&out);
+        assert_eq!((screen.row, screen.column), (1, 0), "{old} to {new}");
+        assert_eq!(screen.text(), "$ echo a");
+    }
+}

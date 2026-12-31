@@ -181,6 +181,8 @@ impl Shell {
             if n == 0 {
                 break Ok(None);
             }
+            // A window can change size after the prompt appears.
+            editor.resize(terminal_columns().unwrap_or_default());
             let mut done = None;
             for &byte in &buf[..n as usize] {
                 out.clear();

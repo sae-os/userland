@@ -97,7 +97,7 @@ impl LineEditor {
     pub fn new(prompt: String, columns: usize) -> Self {
         Self {
             prompt,
-            columns: if columns == 0 { usize::MAX } else { columns },
+            columns: Self::width(columns),
             buf: String::new(),
             cursor: 0,
             history_pos: None,
@@ -108,6 +108,16 @@ impl LineEditor {
             utf8_len: 0,
             utf8_expected: 0,
         }
+    }
+
+    fn width(columns: usize) -> usize {
+        if columns == 0 { usize::MAX } else { columns }
+    }
+
+    /// The terminal is `columns` wide now (0 if unknown). This expects it to
+    /// have wrapped the line anew.
+    pub fn resize(&mut self, columns: usize) {
+        self.columns = Self::width(columns);
     }
 
     #[allow(dead_code)]
