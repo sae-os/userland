@@ -18,12 +18,12 @@ fn main(_args: Args) -> i32 {
         return 1;
     }
     let res = if symbolic {
-        fs::symlink(&rest[0], &rest[1])
+        fs::symlink(rest[0], rest[1])
     } else {
-        fs::link(&rest[0], &rest[1])
+        fs::link(rest[0], rest[1])
     };
     if let Err(err) = res {
-        return coreutils::report("ln", &rest[1], err);
+        return coreutils::report("ln", rest[1], err);
     }
     0
 }

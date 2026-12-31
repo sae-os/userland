@@ -87,12 +87,12 @@ fn fetch(url: Url<'_>, ca: &str) -> core::result::Result<(), String> {
     );
     socket
         .write_all_until(request.as_bytes(), deadline)
-        .map_err(|error| format!("{error}"))?;
+        .map_err(|error| error.to_string())?;
 
     let mut read = |buf: &mut [u8]| {
         socket
             .read_until(buf, deadline)
-            .map_err(|error| format!("{error}"))
+            .map_err(|error| error.to_string())
     };
     let mut buffer = [0; 4096];
     let mut headers = Headers::default();

@@ -13,8 +13,8 @@ fn main(_args: Args) -> i32 {
         libsaeos::write(2, b"usage: umount <target>\n");
         return 1;
     }
-    if let Err(err) = fs::umount(&arguments[0]) {
-        return coreutils::report("umount", &arguments[0], err);
+    if let Err(err) = fs::umount(arguments[0]) {
+        return coreutils::report("umount", arguments[0], err);
     }
     0
 }
