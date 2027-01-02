@@ -12,6 +12,10 @@ make defconfig
 make userspace
 ```
 
+The base programs use `no_std`. The separate `dev-tools` package uses the
+static Rust standard library. Build it with `make dev-tools` and run its
+host tests with `cargo test -p saeos-dev-tools` at the distribution root.
+
 Run `reuse lint` here. Send patches to saeos-devel@googlegroups.com as the
 [development guide](https://github.com/sae-os/distribution/blob/main/docs/development.md)
 describes, or open a pull request in this repository. For linked changes, test

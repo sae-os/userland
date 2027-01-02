@@ -1,15 +1,9 @@
 //! Extract regular files and directories from gzip-compressed tar archives.
 
-#![no_std]
-#![no_main]
-
-extern crate alloc;
-
-use alloc::{format, vec::Vec};
-use libsaeos::prelude::*;
-use libsaeos::{Args, entry, fs, io::File};
-
-entry!(main);
+use std::fs::{self, File, Permissions};
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::PermissionsExt;
+use std::process::ExitCode;
 
 const LIMIT: usize = 128 * 1024 * 1024;
 const BLOCK: usize = 512;
@@ -73,9 +67,9 @@ fn gunzip(data: &[u8]) -> Result<Vec<u8>> {
     let compressed = payload.get(position..).ok_or("truncated gzip header")?;
     let length = u32::from_le_bytes(trailer[4..].try_into().unwrap()) as usize;
     if length > LIMIT {
-        return Err("gzip uncompressed size exceeds 64 MiB");
+        return Err("gzip uncompressed size exceeds 128 MiB");
     }
-    let mut bytes = alloc::vec![0; length];
+    let mut bytes = vec![0; length];
     let mut inflater = miniz_oxide::inflate::core::DecompressorOxide::new();
     let (status, consumed, output) = miniz_oxide::inflate::core::decompress(
         &mut inflater,
@@ -178,26 +172,22 @@ fn entries(mut bytes: &[u8]) -> Result<Vec<Entry<'_>>> {
 }
 
 fn extract(archive: &str, destination: &str) -> Result<()> {
-    let mut file = File::open(archive).map_err(|_| "cannot open archive")?;
     let mut input = Vec::new();
-    let mut buffer = [0; 8192];
-    loop {
-        let count = file.read(&mut buffer).map_err(|_| "cannot read archive")?;
-        if count == 0 {
-            break;
-        }
-        if input.len() + count > LIMIT {
-            return Err("gzip archive exceeds 64 MiB");
-        }
-        input.extend_from_slice(&buffer[..count]);
+    File::open(archive)
+        .map_err(|_| "cannot open archive")?
+        .take(LIMIT as u64 + 1)
+        .read_to_end(&mut input)
+        .map_err(|_| "cannot read archive")?;
+    if input.len() > LIMIT {
+        return Err("gzip archive exceeds 128 MiB");
     }
     let bytes = gunzip(&input)?;
     let entries = entries(&bytes)?;
     for entry in entries.iter().filter(|entry| entry.directory) {
         let path = format!("{destination}/{}", entry.path);
         if let Err(error) = fs::create_dir(&path)
-            && (error != libsaeos::errno::Errno::EEXIST
-                || !fs::metadata(&path).is_ok_and(|m| m.file_type == fs::FileType::Directory))
+            && (error.kind() != ErrorKind::AlreadyExists
+                || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()))
         {
             eprintln!("tar: {path}: {error}");
             return Err("directory creation failed");
@@ -205,12 +195,13 @@ fn extract(archive: &str, destination: &str) -> Result<()> {
     }
     for entry in entries.iter().filter(|entry| !entry.directory) {
         let path = format!("{destination}/{}", entry.path);
-        if let Ok(metadata) = fs::metadata(&path)
-            && metadata.file_type != fs::FileType::File
+        if let Ok(metadata) = fs::symlink_metadata(&path)
+            && !metadata.is_file()
         {
             return Err("refusing to overwrite a non-regular file");
         }
-        if let Err(error) = fs::write(&path, entry.data).and_then(|()| fs::chmod(&path, entry.mode))
+        if let Err(error) = fs::write(&path, entry.data)
+            .and_then(|()| fs::set_permissions(&path, Permissions::from_mode(entry.mode)))
         {
             eprintln!("tar: {path}: {error}");
             return Err("file extraction failed");
@@ -219,21 +210,23 @@ fn extract(archive: &str, destination: &str) -> Result<()> {
     Ok(())
 }
 
-fn main(_args: Args) -> i32 {
-    let args = coreutils::arguments();
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args().skip(1).collect();
     let (archive, destination) = match args.as_slice() {
-        ["-xzf", archive] => (*archive, "."),
-        ["-xzf", archive, "-C", directory] => (*archive, *directory),
+        [flag, archive] if flag == "-xzf" => (archive, "."),
+        [flag, archive, option, directory] if flag == "-xzf" && option == "-C" => {
+            (archive, directory.as_str())
+        }
         _ => {
             eprintln!("usage: tar -xzf ARCHIVE [-C DIRECTORY]");
-            return 2;
+            return ExitCode::from(2);
         }
     };
     match extract(archive, destination) {
-        Ok(()) => 0,
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("tar: {archive}: {error}");
-            1
+            ExitCode::FAILURE
         }
     }
 }

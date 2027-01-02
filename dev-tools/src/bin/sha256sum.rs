@@ -1,15 +1,16 @@
 //! SHA-256 checksums for files and GNU-style checksum manifests.
 
-#![no_std]
-#![no_main]
-
-use libsaeos::prelude::*;
-use libsaeos::{Args, entry, fs, io::File};
 use saeos_crypto::Sha256;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::process::ExitCode;
 
-entry!(main);
+fn report(path: &str, error: io::Error) -> u8 {
+    eprintln!("sha256sum: {path}: {error}");
+    1
+}
 
-fn hash(path: &str) -> libsaeos::errno::Result<[u8; 32]> {
+fn hash(path: &str) -> io::Result<[u8; 32]> {
     let mut file = File::open(path)?;
     let mut sha = Sha256::new();
     let mut buffer = [0; 8192];
@@ -19,14 +20,14 @@ fn hash(path: &str) -> libsaeos::errno::Result<[u8; 32]> {
             return Ok(sha.finish());
         }
         sha.try_update(&buffer[..count])
-            .map_err(|_| libsaeos::errno::Errno::EOVERFLOW)?;
+            .map_err(|_| io::Error::other("input too large"))?;
     }
 }
 
-fn verify(manifest: &str) -> i32 {
+fn verify(manifest: &str) -> u8 {
     let data = match fs::read_to_string(manifest) {
         Ok(data) => data,
-        Err(error) => return coreutils::report("sha256sum", manifest, error),
+        Err(error) => return report(manifest, error),
     };
     let mut success = true;
     let mut count = 0;
@@ -48,7 +49,7 @@ fn verify(manifest: &str) -> i32 {
             Ok(sum)
                 if sum
                     .iter()
-                    .zip(digest.as_bytes().chunks_exact(2))
+                    .zip(digest.as_bytes().as_chunks::<2>().0)
                     .all(|(byte, hex)| {
                         let high = (hex[0] as char).to_digit(16).unwrap();
                         let low = (hex[1] as char).to_digit(16).unwrap();
@@ -62,7 +63,7 @@ fn verify(manifest: &str) -> i32 {
                 success = false;
             }
             Err(error) => {
-                coreutils::report("sha256sum", path, error);
+                report(path, error);
                 success = false;
             }
         }
@@ -70,14 +71,14 @@ fn verify(manifest: &str) -> i32 {
     if count == 0 {
         eprintln!("sha256sum: {manifest}: no checksums");
     }
-    i32::from(!success || count == 0)
+    u8::from(!success || count == 0)
 }
 
-fn main(_args: Args) -> i32 {
-    let args = coreutils::arguments();
-    match args.as_slice() {
-        ["-c", manifest] => verify(manifest),
-        [paths @ ..] if !paths.is_empty() && !paths[0].starts_with('-') => {
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    ExitCode::from(match args.as_slice() {
+        [flag, manifest] if flag == "-c" => verify(manifest),
+        paths if !paths.is_empty() && !paths[0].starts_with('-') => {
             let mut status = 0;
             for path in paths {
                 match hash(path) {
@@ -87,7 +88,7 @@ fn main(_args: Args) -> i32 {
                         }
                         println!("  {path}");
                     }
-                    Err(error) => status = coreutils::report("sha256sum", path, error),
+                    Err(error) => status = report(path, error),
                 }
             }
             status
@@ -96,5 +97,5 @@ fn main(_args: Args) -> i32 {
             eprintln!("usage: sha256sum FILE... | sha256sum -c MANIFEST");
             2
         }
-    }
+    })
 }
